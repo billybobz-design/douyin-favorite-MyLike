@@ -25,6 +25,7 @@ import { QueuePanel } from './QueuePanel'
 import { CommentsPanel } from './CommentsPanel'
 import { MediaCaption, SeekBar, SpeedMenu } from './PlayerControls'
 import { PreparedVideo } from './PreparedVideo'
+import { connectGalleryAudio } from './galleryAudio'
 import './player.css'
 import { usePlayerShortcuts } from './usePlayerShortcuts'
 import { keyLabel, type ShortcutAction } from '../../shared/preferences'
@@ -77,7 +78,8 @@ export function Player({
   const stage = useRef<HTMLElement>(null),
     video = useRef<HTMLVideoElement>(null),
     poster = useRef<HTMLImageElement>(null),
-    music = useRef<HTMLAudioElement>(null)
+    music = useRef<HTMLAudioElement>(null),
+    soundtrack = useRef<ReturnType<typeof connectGalleryAudio> | null>(null)
   const [image, setImage] = useState(queue.position.slide),
     [candidate, setCandidate] = useState(0),
     [mediaError, setMediaError] = useState('')
@@ -89,7 +91,7 @@ export function Player({
     [musicDuration, setMusicDuration] = useState(0),
     [videoTime, setVideoTime] = useState(queue.position.seconds),
     [videoDuration, setVideoDuration] = useState(0),
-    [musicWarning, setMusicWarning] = useState('')
+    [musicWarning, setMusicWarning] = useState<'blocked' | 'failed' | null>(null)
   const [captionExpanded, setCaptionExpanded] = useState(false)
   const [commentsOpen, setCommentsOpen] = useState(false)
   const commentsButton = useRef<HTMLButtonElement>(null)
@@ -132,10 +134,7 @@ export function Player({
           ? seconds(video.current.currentTime)
           : seconds(resumeVideo.current),
       slide: gallery ? imageRef.current : 0,
-      musicSeconds:
-        music.current && music.current.readyState >= 1
-          ? seconds(music.current.currentTime)
-          : queue.position.musicSeconds
+      musicSeconds: seconds(soundtrack.current?.position() ?? queue.position.musicSeconds)
     }
   }
   const positionRef = useRef(position)
@@ -153,7 +152,7 @@ export function Player({
     playingRef.current = false
     setPlaying(false)
     video.current?.pause()
-    music.current?.pause()
+    soundtrack.current?.pause()
   }
   const play = () => {
     if (queue.completed) {
@@ -164,7 +163,10 @@ export function Player({
     setPlaying(true)
     lastTick.current = performance.now()
     if (liveHold.current === null) void video.current?.play().catch(() => {})
-    if (!musicEnded.current) void music.current?.play().catch(() => {})
+    if (!musicEnded.current) {
+      if (musicWarning === 'blocked') setMusicWarning(null)
+      soundtrack.current?.play()
+    }
   }
   const changeSlide = (index: number, manual = false) => {
     if (manual) setSlidePinned(true)
@@ -190,7 +192,9 @@ export function Player({
   useLayoutEffect(() => {
     setCandidate(0)
     setMediaError('')
-    setMusicWarning('')
+    setMusicWarning(null)
+    setMusicTime(queue.position.musicSeconds)
+    setMusicDuration(0)
     if (!media) {
       setReady(false)
       setLiveStill(false)
@@ -205,13 +209,14 @@ export function Player({
       imageRef.current = index
     }
   }, [media])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (video.current) {
       video.current.volume = preferences.volume
       video.current.playbackRate = preferences.speed
     }
     if (music.current) {
       music.current.volume = preferences.volume
+      music.current.defaultPlaybackRate = preferences.speed
       music.current.playbackRate = preferences.speed
     }
   }, [preferences.volume, preferences.speed, source, media])
@@ -227,23 +232,41 @@ export function Player({
       }
     }
   }, [source])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const audio = music.current
-    return () => {
-      if (audio) {
-        disposed.current.add(audio)
-        audio.pause()
-        audio.removeAttribute('src')
-        audio.load()
+    if (!audio || !media?.music || !gallery) return
+    const controller = connectGalleryAudio(audio, {
+      sources: [media.music, ...(media.musicAlternates ?? [])],
+      start: queue.position.musicSeconds,
+      isCurrent: () => playback.isCurrent(scope),
+      onMetadata: (duration) => setMusicDuration(seconds(duration)),
+      onTime: (time) => setMusicTime(seconds(time)),
+      onEnded: (ended) => {
+        musicEnded.current = ended
+        if (!ended && playingRef.current && audio.paused) controller.play()
+      },
+      onBlocked: () => {
+        pause()
+        setMusicWarning('blocked')
+      },
+      onFailed: () => {
+        musicEnded.current = true
+        setMusicWarning('failed')
       }
+    })
+    soundtrack.current = controller
+    if (playingRef.current && !queue.completed) controller.play()
+    return () => {
+      controller.dispose()
+      soundtrack.current = null
     }
-  }, [media?.music])
+  }, [gallery, media])
   useEffect(() => {
     // Music may already have ended when continuous playback is switched off.
     if (!preferences.continuous && music.current?.ended && playingRef.current) {
       musicEnded.current = false
       music.current.currentTime = 0
-      void music.current.play().catch(() => {})
+      soundtrack.current?.play()
     }
   }, [preferences.continuous])
   useEffect(() => {
@@ -605,40 +628,7 @@ export function Player({
               }}
             />
           )}
-          {media?.music && gallery && (
-            <audio
-              key={media.music}
-              ref={music}
-              src={media.music}
-              autoPlay={playing && !queue.completed}
-              loop={!preferences.continuous}
-              onLoadedMetadata={(event) => {
-                const element = event.currentTarget
-                if (queue.position.musicSeconds > 0)
-                  element.currentTime = Math.min(
-                    queue.position.musicSeconds,
-                    Number.isFinite(element.duration)
-                      ? Math.max(0, element.duration - 0.05)
-                      : queue.position.musicSeconds
-                  )
-                setMusicDuration(seconds(element.duration))
-              }}
-              onTimeUpdate={(event) => setMusicTime(seconds(event.currentTarget.currentTime))}
-              onEnded={() => {
-                musicEnded.current = true
-              }}
-              onSeeked={(event) => {
-                musicEnded.current =
-                  Number.isFinite(event.currentTarget.duration) &&
-                  event.currentTarget.currentTime >= event.currentTarget.duration - 0.05
-                if (playingRef.current && !musicEnded.current) void event.currentTarget.play().catch(() => {})
-              }}
-              onError={() => {
-                musicEnded.current = true
-                setMusicWarning('图集音乐暂时不可用，仍可查看图片。')
-              }}
-            />
-          )}
+          {media?.music && gallery && <audio ref={music} preload="auto" loop={!preferences.continuous} />}
           {!playing && hasContent && !queue.completed && !mediaError && (
             <button className="stage-play" aria-label="继续播放媒体" onClick={() => play()}>
               <Play size={52} fill="currentColor" />
@@ -775,9 +765,18 @@ export function Player({
             </span>
           </div>
           <div className="player-tools">
-            {musicWarning && (
+            {gallery && media && (musicWarning || !media.music) && (
               <span className="music-warning" role="status">
-                {musicWarning}
+                {musicWarning === 'blocked'
+                  ? '点击播放以开启声音'
+                  : musicWarning === 'failed'
+                    ? '音频加载失败'
+                    : '未获取到音轨'}
+                {musicWarning !== 'blocked' && (
+                  <button aria-label="刷新图文音频" title="重新获取图文音频" onClick={retryMedia}>
+                    <RotateCcw size={14} />
+                  </button>
+                )}
               </span>
             )}
             <label className="continuous-control" title={hint('continuous', '关闭时循环当前作品')}>

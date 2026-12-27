@@ -160,6 +160,61 @@ describe('platform responses', () => {
     ])
       expect(safeMediaUrl(value)).toBeNull()
   })
+  it('uses the work-level soundtrack for a single photo with no music entry', () => {
+    const [a, b] = [
+      'https://a.douyinstatic.com/obj/ies-music/1',
+      'https://b.douyinstatic.com/obj/ies-music/1'
+    ]
+    const detail = {
+      aweme_id: '123',
+      images: [{ url_list: ['https://p.douyinpic.com/1'] }],
+      video: { play_addr: { url_list: [a, b] } }
+    }
+    const gallery = parseMedia({ aweme_detail: detail })
+    expect(gallery.work.mediaType).toBe('gallery')
+    expect(gallery.music).toBe(a)
+    expect(gallery.musicAlternates).toEqual([b])
+    const video = parseMedia({ aweme_detail: { ...detail, images: [] } })
+    expect(video.music).toBeNull()
+    expect(video.videos).toEqual([a, b])
+  })
+  it('deduplicates audio URLs and keeps only trusted HTTPS endpoints', () => {
+    const a = 'https://a.douyinstatic.com/track'
+    const b = 'https://b.douyinstatic.com/track'
+    const c = 'https://c.douyinstatic.com/track'
+    const media = parseMedia({
+      aweme_detail: {
+        aweme_id: '123',
+        images: [{ url_list: ['https://p.douyinpic.com/1'] }],
+        music: {
+          play_url: {
+            url_list: [a, '//b.douyinstatic.com/track', a, 'https://a.douyinstatic.com.evil.test/track']
+          },
+          url_list: [
+            'http://user@a.douyinstatic.com/track',
+            'http://evil.test/track',
+            'file:///private/data'
+          ],
+          matched_pgc_sound: { play_url: { url_list: [c] } }
+        },
+        video: {
+          play_addr: {
+            url_list: [a, b, 'http://c.douyinstatic.com/track', 'https://a.douyinstatic.com:444/track']
+          }
+        }
+      }
+    })
+    expect(media.music).toBe(a)
+    expect(media.musicAlternates).toEqual([b, c])
+  })
+  it('never uses a live clip as background audio or falls back on restricted tracks', () => {
+    const clip = { play_addr: { url_list: ['https://v.douyinvod.com/live'] } }
+    const item = { aweme_id: '123', images: [{ url_list: ['https://p.douyinpic.com/1'], video: clip }] }
+    expect(parseMedia({ aweme_detail: item }).music).toBeNull()
+    expect(
+      parseMedia({ aweme_detail: { ...item, music: { is_restricted: true }, video: clip } }).music
+    ).toBeNull()
+  })
   it('keeps static/live image positions aligned and prioritizes explicit H.264', () => {
     const media = parseMedia({
       aweme_detail: {
