@@ -392,6 +392,33 @@ export function parseFavoriteFolders(
     hasMore
   }
 }
+function audioUrls(address: unknown): string[] {
+  const entry = object(address)
+  const list = entry.url_list ?? entry.urlList
+  const values = [
+    ...(Array.isArray(list) ? list : []),
+    entry.uri,
+    typeof address === 'string' ? address : null
+  ]
+  // Only request HTTPS, with the same host and credential checks as other media.
+  return urls(values.map((v) => (typeof v === 'string' ? v.replace(/^(?:http:)?\/\//i, 'https://') : v)))
+}
+
+function galleryAudio(value: Obj): string[] {
+  const music = object(value.music)
+  if (music.is_restricted === true || music.is_mute === true) return []
+  // A photo post can expose its soundtrack on the work's own play_addr.
+  // Individual images' live clips are played separately and must never be mixed in twice.
+  const video = object(value.video)
+  const sources = [
+    ...audioUrls(music.play_url ?? music.playUrl),
+    ...audioUrls(music),
+    ...audioUrls(video.play_addr ?? video.playAddr),
+    ...audioUrls(music.matched_pgc_sound?.play_url)
+  ]
+  return [...new Set(sources)].slice(0, 6)
+}
+
 export function parseMedia(data: Obj): Media {
   if (!data.aweme_detail)
     throw new AppError('WORK_UNAVAILABLE', '暂时无法取得作品详情，可能需要验证或作品已不可访问。')
@@ -419,10 +446,13 @@ export function parseMedia(data: Obj): Media {
         first(image.urls?.[0]?.url_list)
     }
   })
+  const base = { work: parseWork(value), videos, images }
+  if (images.length) {
+    const [primary, ...musicAlternates] = galleryAudio(value)
+    return { ...base, music: primary ?? null, musicAlternates }
+  }
   return {
-    work: parseWork(value),
-    videos,
-    images,
+    ...base,
     music:
       first(music.play_url?.url_list) ??
       first(music.url_list) ??

@@ -221,6 +221,7 @@ export interface Media {
   videos: string[]
   images: { url: string; liveUrl: string | null }[]
   music: string | null
+  musicAlternates?: string[]
 }
 export interface LibraryPage {
   items: Work[]
